@@ -1,0 +1,78 @@
+name: Terraform CD
+
+on:
+  workflow_dispatch:
+    inputs:
+      enable_apply:
+        description: Apply changes after configuring Azure access, remote state, and environment protection
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  plan:
+    name: Plan ALZ Terraform
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      TF_REMOTE_STATE_READY: ${{ vars.TF_REMOTE_STATE_READY }}
+      TF_IN_AUTOMATION: "true"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Check Azure settings
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Run this deployment workflow from the protected main branch."
+            exit 1
+          fi
+          if [ "$TF_REMOTE_STATE_READY" != "true" ]; then
+            echo "::error::Configure durable remote state and set TF_REMOTE_STATE_READY=true before running this workflow."
+            exit 1
+          fi
+          missing=0
+          for name in ARM_CLIENT_ID ARM_TENANT_ID ARM_SUBSCRIPTION_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Required repository variable is missing: ${name}"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Sign in to Azure with GitHub OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Initialize Terraform
+        run: terraform init -input=false
+
+      - name: Create Terraform plan
+        run: terraform plan -input=false -out=tfplan
+
+      - name: Apply Terraform
+        if: ${{ inputs.enable_apply }}
+        shell: bash
+        env:
+          ENABLE_TERRAFORM_APPLY: ${{ vars.ENABLE_TERRAFORM_APPLY }}
+        run: |
+          if [ "$ENABLE_TERRAFORM_APPLY" != "true" ]; then
+            echo "::error::Set the ENABLE_TERRAFORM_APPLY repository variable to true only after reviewing Azure access and remote state."
+            exit 1
+          fi
+          terraform apply -input=false tfplan

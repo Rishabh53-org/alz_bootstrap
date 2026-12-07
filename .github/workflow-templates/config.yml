@@ -1,0 +1,6 @@
+name: ALZ Terraform workflows
+description: CI validation and manually triggered Terraform deployment workflows.
+iconName: cloud
+categories:
+  - Terraform
+  - Deployment
