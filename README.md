@@ -1,38 +1,47 @@
 # ALZ GitHub bootstrap POC
 
-This repository is the existing `github-templates` repository. The Terraform
-configuration under `bootstrap/github` creates the `alz-mg-policy` repository
-in a GitHub organization, uploads the CI/CD workflows from this repository,
-and creates its `production` environment.
+This repository is the existing `github-templates` repository. The manually
+triggered GitHub Actions workflow bootstraps `alz-mg-policy` and copies its
+Terraform CI/CD workflows. A separate Terraform configuration under
+`bootstrap/github` is also available for local GitHub bootstrap.
 
-## GitHub bootstrap
+## Bootstrap from GitHub Actions
 
-1. Install Terraform 1.5 or later.
-2. Set `GITHUB_TOKEN` in your local shell to the organization-authorized PAT.
-   Do not add the PAT to Terraform files, `terraform.tfvars`, or Git.
-3. Copy `bootstrap/github/terraform.tfvars.example` to
-   `bootstrap/github/terraform.tfvars` and set `github_owner`.
-4. From `bootstrap/github`, run:
+The manually triggered workflow at
+`.github/workflows/bootstrap-alz-repository.yml` creates the private
+`alz-mg-policy` repository (if it does not exist), copies the CI/CD workflow
+templates from this repository into `.github/workflows/`, and creates the
+`production` environment. The existing `github-templates` repository is the
+source; the workflow does not try to create itself.
 
-   ```text
-   terraform init
-   terraform fmt -check
-   terraform validate
-   terraform plan
-   ```
+1. Commit and push this repository, including `.github/workflows/` and
+   `.github/workflow-templates/`, to the `main` branch of
+   `Rishabh53-org/github-templates`.
+2. In that repository, go to **Settings → Secrets and variables → Actions →
+   New repository secret**. Name the secret `ORG_BOOTSTRAP_PAT` and paste the
+   actual token value for your PAT named “Azure Landing Zone”. The PAT's name
+   is only a label; GitHub Actions needs the token value as a repository
+   secret. Never put the value in a workflow file or log.
+3. Ensure the PAT is authorized for the organization and can create
+   repositories, write repository contents including workflow files, and
+   create repository environments. Organization policy may require approving
+   the PAT. A fine-grained PAT must be granted access to the organization and
+   required permissions for repository administration, contents, and
+   workflows.
+4. Open **Actions → Bootstrap ALZ GitHub repository**, select **Run
+   workflow** on `main`, and start the run.
+5. Check the run summary and open `Rishabh53-org/alz-mg-policy`. The workflow
+   stops if an existing repository's default branch is not `main`. Re-running
+   it updates the two managed workflow files, so review any existing files at
+   those paths before rerunning.
 
-5. Review the plan. If it only contains the intended GitHub resources, run
-   `terraform apply`.
+The GitHub Actions workflow uses the PAT secret directly; it does not use
+Terraform state. The Terraform configuration under `bootstrap/github` remains
+available for a separate, local Terraform-based bootstrap.
 
-The PAT must be allowed by the organization and have sufficient rights to
-create repositories, write repository contents/workflows, and manage
-repository environments. Do not commit Terraform state; the local state file
-is ignored. Configure an approved remote backend before using this beyond a
-disposable POC.
-
-The `github-templates` repository is not recreated because it already exists.
-The new `alz-mg-policy` repository is private by default; change
-`repository_visibility` only if public visibility is intentional.
+   The copied CI workflow skips Terraform validation until `.tf` files are added.
+   The copied CD workflow requires Azure OIDC credentials and remote state, so it
+   cannot successfully plan or apply until Azure access is configured.
 
 ## Azure federated identity
 
