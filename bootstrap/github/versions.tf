@@ -10,5 +10,6 @@ terraform {
 }
 
 provider "github" {
-  owner = var.github_owner
+  owner             = var.github_owner
+  parallel_requests = false
 }

@@ -1,7 +1,15 @@
 .terraform/
+.cache/
+.tools/
 *.tfstate
 *.tfstate.*
 *.tfplan
+**/tfplan
 terraform.tfvars
+terraform.tfvars.json
+*.tfvars
+*.tfvars.json
+*.auto.tfvars
+*.auto.tfvars.json
 crash.log
 crash.*.log

@@ -1,90 +1,93 @@
-# ALZ GitHub bootstrap POC
+# GitHub repository and Entra identity bootstrap
 
-This repository is the existing `github-templates` repository. The manually
-triggered GitHub Actions workflow bootstraps `alz-mg-policy` and copies its
-Terraform CI/CD workflows. A separate Terraform configuration under
-`bootstrap/github` is also available for local GitHub bootstrap.
+This repository contains two separate Terraform stages. The first uses the
+GitHub provider only; it does not connect to Azure or need an Azure
+subscription.
 
-## Bootstrap from GitHub Actions
+## Stage 1: create or update a management repository
 
-The manually triggered workflow at
-`.github/workflows/bootstrap-alz-repository.yml` creates the private
-`alz-mg-policy` repository (if it does not exist), copies the CI/CD workflow
-templates from this repository into `.github/workflows/`, and creates the
-`production` environment. The existing `github-templates` repository is the
-source; the workflow does not try to create itself.
+The workflow at
+[`.github/workflows/create-management-repository.yml`](./.github/workflows/create-management-repository.yml)
+uses Terraform in [`bootstrap/github`](./bootstrap/github) to create a
+repository (default `alz-mg-policy`) and upload:
 
-1. Commit and push this repository, including `.github/workflows/` and
-   `.github/workflow-templates/`, to the `main` branch of
-   `Rishabh53-org/github-templates`.
-2. In that repository, go to **Settings → Secrets and variables → Actions →
-   New repository secret**. Name the secret `ORG_BOOTSTRAP_PAT` and paste the
-   actual token value for your PAT named “Azure Landing Zone”. The PAT's name
-   is only a label; GitHub Actions needs the token value as a repository
-   secret. Never put the value in a workflow file or log.
-3. Ensure the PAT is authorized for the organization and can create
-   repositories, write repository contents including workflow files, and
-   create repository environments. Organization policy may require approving
-   the PAT. A fine-grained PAT must be granted access to the organization and
-   required permissions for repository administration, contents, and
-   workflows.
-4. Open **Actions → Bootstrap ALZ GitHub repository**, select **Run
-   workflow** on `main`, and start the run.
-5. Check the run summary and open `Rishabh53-org/alz-mg-policy`. The workflow
-   stops if an existing repository's default branch is not `main`. Re-running
-   it updates the two managed workflow files, so review any existing files at
-   those paths before rerunning.
+- Terraform CI and CD workflows from [`.github/workflow-templates`](./.github/workflow-templates)
+- The Entra application, service principal, and GitHub federation Terraform
+  from [`bootstrap/azure-identity`](./bootstrap/azure-identity)
 
-The GitHub Actions workflow uses the PAT secret directly; it does not use
-Terraform state. The Terraform configuration under `bootstrap/github` remains
-available for a separate, local Terraform-based bootstrap.
+It creates the `identity-bootstrap` and `production` GitHub Actions
+environments. If the selected repository or files already exist, the workflow
+imports them into its temporary Terraform state before planning. It does not
+run the full ALZ accelerator or copy/deploy management-group policies.
 
-   The copied CI workflow skips Terraform validation until `.tf` files are added.
-   The copied CD workflow requires Azure OIDC credentials and remote state, so it
-   cannot successfully plan or apply until Azure access is configured.
+### Configure and run Stage 1
 
-## Azure federated identity
+1. Add the **PAT value** as the `ORG_BOOTSTRAP_PAT` Actions secret in this
+   repository. The PAT's display name (for example, “Azure Landing Zone”) is
+   only a label. The token must be authorized by the organization and able to
+   create/manage repositories, files, and Actions environments.
+2. Push this workflow and its Terraform files to the default `main` branch.
+3. In GitHub, open **Actions → Create management repository with Terraform →
+   Run workflow**. Choose a repository name and visibility. Keep
+   `confirm_apply` off for a plan-only run; review the plan in the run logs.
+4. Run it again with `confirm_apply` on to apply. The selected repository can
+   be an existing `alz-mg-policy`; existing managed resources are imported
+   before the plan. Future repository names can be supplied the same way.
 
-The separate configuration under `bootstrap/azure-identity` creates an Entra
-application, its service principal, and a GitHub Actions federated credential.
-It requires Entra permissions and an authenticated Azure CLI session; having
-no subscription access does not necessarily prevent creating the Entra
-objects, but it does prevent granting or verifying Azure resource access.
+The repository-creation Terraform has no Azure provider, backend, or Azure
+subscription variables. Its runner state is temporary; the workflow reconstructs
+state by importing existing managed resources on each run.
 
-Set the tenant and repository inputs in a local `terraform.tfvars`, authenticate
-with `az login --tenant <tenant-id>`, then run these commands from that
-directory:
+## Stage 2: create the Entra service principal and federation
 
-```text
-terraform init
-terraform validate
-terraform plan
-terraform apply
-```
+The generated [CD workflow template](./.github/workflow-templates/cd-template.yaml)
+runs the copied Terraform from `terraform/identity` in the target repository.
+It creates an Entra application, service principal, and federated identity
+credential whose subject is
+`repo:<owner>/<repository>:environment:production`. It does not create Azure
+resources, assign Azure roles, or require an Azure subscription.
 
-Apply only with approved Entra permissions. The outputs provide the client ID
-for the GitHub repository variables. Do not assign broad Azure roles
-automatically: an Azure administrator must grant the least-privilege roles
-required by the actual ALZ Terraform resources at their target management-group
-scope.
+Before that workflow can use OIDC, an Entra administrator must create a
+separate **bootstrap** application/service principal and federated credential
+for the target repository's `identity-bootstrap` environment:
 
-## Azure and workflow prerequisites
+- Issuer: `https://token.actions.githubusercontent.com`
+- Audience: `api://AzureADTokenExchange`
+- Subject: `repo:<owner>/<repository>:environment:identity-bootstrap`
 
-The workflows are scaffolding, not proof of Azure readiness. Before running
-the CD workflow, add the ALZ Terraform configuration and a durable remote
-state backend to `alz-mg-policy`. Configure repository variables
-`AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, and `AZURE_SUBSCRIPTION_ID`, then create
-an Entra application/service principal with a federated credential matching
-the repository and workflow's GitHub environment. The workflow uses
-`production`; its federated subject must match that environment exactly.
+The bootstrap identity needs Entra directory permission to create
+applications, service principals, and federated credentials (for example, an
+appropriately approved Application Administrator role). No subscription role
+is needed for this identity-only stage.
 
-An authorized Azure administrator must create the identity, configure OIDC,
-and grant the least-privilege roles required at the target management-group
-scope. Without those permissions and values, Azure login and deployment
-cannot be completed or verified. Before triggering CD, protect `main`, set
-required reviewers on the `production` GitHub environment, configure remote
-state, and set `TF_REMOTE_STATE_READY=true`. Applying additionally requires an
-explicit `enable_apply` input and a repository variable
-`ENABLE_TERRAFORM_APPLY=true`. The workflow plans and optionally applies in the
-same run; do not enable apply until its Azure scope and safeguards have been
-reviewed.
+After the repository exists:
+
+1. Ask the Entra administrator to create the bootstrap identity and the
+   federation above. Add `AZURE_BOOTSTRAP_CLIENT_ID` and `AZURE_TENANT_ID` as
+   Actions variables in the target repository's `identity-bootstrap`
+   environment.
+2. Protect the `identity-bootstrap` environment with the desired reviewers.
+3. Run **Actions → Create Entra service principal and GitHub federation** in
+   the target repository. First run with `enable_apply` off and review the
+   plan. Then run with `enable_apply` on to create the Entra objects. Applying
+   requires the repository variable `ENABLE_IDENTITY_APPLY=true`.
+4. Record the workflow output `application_client_id`. An Entra/Azure
+   administrator must separately grant the resulting service principal the
+   least-privilege Azure roles required for future management-group
+   deployments. The generated `production` federation is intended for those
+   later deployment workflows.
+
+The identity workflow uses local Terraform state and is intended as a
+one-time POC operation. It does not require `BOOTSTRAP_SUBSCRIPTION_ID`,
+remote Azure state, or an Azure subscription. Do not rerun it after successful
+creation unless you first configure durable state or import the existing Entra
+objects.
+
+## Scope and next stage
+
+The repository created here contains the identity Terraform needed for this
+POC. It does not yet copy or run the ALZ management-group policy Terraform
+from `alz-accelerator-test`. That policy deployment is a later stage: it
+requires the management code, durable Terraform state, an Azure subscription,
+and appropriate management-group permissions. The copied ALZ accelerator
+source in this repository is not invoked by either workflow.

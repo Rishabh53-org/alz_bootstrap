@@ -1,1 +1,4 @@
 tenant_id = "00000000-0000-0000-0000-000000000000"
+github_owner = "Rishabh53-org"
+github_repository = "alz-mg-policy"
+github_environment = "production"

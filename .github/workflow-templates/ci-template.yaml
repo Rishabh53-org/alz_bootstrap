@@ -1,19 +1,15 @@
-name: Terraform CI
+name: Terraform identity CI
 
 on:
   pull_request:
     paths:
-      - "**/*.tf"
-      - "**/*.tfvars"
-      - ".terraform.lock.hcl"
+      - "terraform/identity/**"
       - ".github/workflows/ci.yml"
   push:
     branches:
       - main
     paths:
-      - "**/*.tf"
-      - "**/*.tfvars"
-      - ".terraform.lock.hcl"
+      - "terraform/identity/**"
       - ".github/workflows/ci.yml"
   workflow_dispatch:
 
@@ -22,38 +18,23 @@ permissions:
 
 jobs:
   validate:
-    name: Format and validate Terraform
+    name: Format and validate identity Terraform
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: terraform/identity
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Check for Terraform configuration
-        id: terraform
-        shell: bash
-        run: |
-          if find . -type f -name '*.tf' -print -quit | grep -q .; then
-            echo "found=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "found=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Set up Terraform
-        if: steps.terraform.outputs.found == 'true'
         uses: hashicorp/setup-terraform@v3
 
       - name: Check formatting
-        if: steps.terraform.outputs.found == 'true'
         run: terraform fmt -check -recursive
 
       - name: Initialize without a backend
-        if: steps.terraform.outputs.found == 'true'
         run: terraform init -backend=false -input=false
 
       - name: Validate configuration
-        if: steps.terraform.outputs.found == 'true'
         run: terraform validate
-
-      - name: Report missing Terraform configuration
-        if: steps.terraform.outputs.found != 'true'
-        run: echo "::notice::No Terraform files found; validation will run after the ALZ Terraform configuration is added."
