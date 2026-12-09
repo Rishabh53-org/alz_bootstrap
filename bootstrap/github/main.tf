@@ -15,10 +15,14 @@ resource "github_repository" "target" {
   name                   = var.repository_name
   description            = "Azure Landing Zones management Terraform and GitHub Actions."
   visibility             = var.repository_visibility
-  default_branch         = "main"
   auto_init              = true
   has_issues             = true
   delete_branch_on_merge = true
+}
+
+resource "github_branch_default" "target" {
+  repository = github_repository.target.name
+  branch     = "main"
 }
 
 resource "github_repository_environment" "target" {
@@ -26,11 +30,13 @@ resource "github_repository_environment" "target" {
 
   repository        = github_repository.target.name
   environment       = each.value
-  can_admins_bypass = "never"
+  can_admins_bypass = false
 }
 
 resource "github_repository_file" "bootstrap_files" {
   for_each = local.bootstrap_files
+
+  depends_on = [github_branch_default.target]
 
   repository          = github_repository.target.name
   branch              = "main"
