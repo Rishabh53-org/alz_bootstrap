@@ -6,13 +6,11 @@ variable "tenant_id" {
 variable "github_owner" {
   description = "GitHub organization that owns the deployment repository."
   type        = string
-  default     = "Rishabh53-org"
 }
 
 variable "github_repository" {
   description = "GitHub repository that will use this federated identity."
   type        = string
-  default     = "alz-mg-policy"
 }
 
 variable "github_environment" {

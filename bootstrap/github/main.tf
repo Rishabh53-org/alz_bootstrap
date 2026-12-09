@@ -1,33 +1,41 @@
-resource "github_repository" "alz_mg_policy" {
-  name                   = "alz-mg-policy"
-  description            = "Azure Landing Zones management-group policy Terraform and workflows."
+locals {
+  bootstrap_files = {
+    ".github/workflows/ci.yml"                    = file("${path.module}/../../.github/workflow-templates/ci-template.yaml")
+    ".github/workflows/cd.yml"                    = file("${path.module}/../../.github/workflow-templates/cd-template.yaml")
+    "terraform/identity/main.tf"                  = file("${path.module}/../azure-identity/main.tf")
+    "terraform/identity/outputs.tf"               = file("${path.module}/../azure-identity/outputs.tf")
+    "terraform/identity/terraform.tfvars.example" = file("${path.module}/../azure-identity/terraform.tfvars.example")
+    "terraform/identity/variables.tf"             = file("${path.module}/../azure-identity/variables.tf")
+    "terraform/identity/versions.tf"              = file("${path.module}/../azure-identity/versions.tf")
+    "terraform/identity/README.md"                = file("${path.module}/../azure-identity/README.md")
+  }
+}
+
+resource "github_repository" "target" {
+  name                   = var.repository_name
+  description            = "Azure Landing Zones management Terraform and GitHub Actions."
   visibility             = var.repository_visibility
+  default_branch         = "main"
   auto_init              = true
   has_issues             = true
   delete_branch_on_merge = true
 }
 
-resource "github_repository_environment" "production" {
-  repository          = github_repository.alz_mg_policy.name
-  environment         = "production"
-  can_admins_bypass   = false
-  prevent_self_review = true
+resource "github_repository_environment" "target" {
+  for_each = toset(["identity-bootstrap", "production"])
+
+  repository        = github_repository.target.name
+  environment       = each.value
+  can_admins_bypass = "never"
 }
 
-resource "github_repository_file" "ci_workflow" {
-  repository          = github_repository.alz_mg_policy.name
-  branch              = "main"
-  file                = ".github/workflows/ci.yml"
-  content             = file("${path.module}/../../.github/workflow-templates/ci-template.yaml")
-  commit_message      = "Add Terraform CI workflow"
-  overwrite_on_create = true
-}
+resource "github_repository_file" "bootstrap_files" {
+  for_each = local.bootstrap_files
 
-resource "github_repository_file" "cd_workflow" {
-  repository          = github_repository.alz_mg_policy.name
+  repository          = github_repository.target.name
   branch              = "main"
-  file                = ".github/workflows/cd.yml"
-  content             = file("${path.module}/../../.github/workflow-templates/cd-template.yaml")
-  commit_message      = "Add Terraform CD workflow"
+  file                = each.key
+  content             = each.value
+  commit_message      = "Add ALZ identity bootstrap files"
   overwrite_on_create = true
 }
