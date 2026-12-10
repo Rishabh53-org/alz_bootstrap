@@ -47,25 +47,20 @@ credential whose subject is
 `repo:<owner>/<repository>:environment:production`. It does not create Azure
 resources, assign Azure roles, or require an Azure subscription.
 
-Before that workflow can use OIDC, an Entra administrator must create a
-separate **bootstrap** application/service principal and federated credential
-for the target repository's `identity-bootstrap` environment:
-
-- Issuer: `https://token.actions.githubusercontent.com`
-- Audience: `api://AzureADTokenExchange`
-- Subject: `repo:<owner>/<repository>:environment:identity-bootstrap`
-
-The bootstrap identity needs Entra directory permission to create
-applications, service principals, and federated credentials (for example, an
-appropriately approved Application Administrator role). No subscription role
-is needed for this identity-only stage.
+The workflow signs in with a separate **bootstrap** app registration and
+service principal using a client secret. The bootstrap identity needs Entra
+directory permission to create applications, service principals, and
+federated credentials (for example, an appropriately approved Application
+Administrator role). It needs no Azure subscription role for this
+identity-only stage.
 
 After the repository exists:
 
-1. Ask the Entra administrator to create the bootstrap identity and the
-   federation above. Add `AZURE_BOOTSTRAP_CLIENT_ID` and `AZURE_TENANT_ID` as
-   Actions variables in the target repository's `identity-bootstrap`
-   environment.
+1. Ask the Entra administrator for the bootstrap app's client ID, tenant ID,
+   and client secret. In the target repository's `identity-bootstrap`
+   environment, add `AZURE_BOOTSTRAP_CLIENT_ID` and `AZURE_TENANT_ID` as
+   variables, and add `AZURE_BOOTSTRAP_CLIENT_SECRET` as an environment
+   secret. Never put the secret in a variable, workflow file, or commit.
 2. Protect the `identity-bootstrap` environment with the desired reviewers.
 3. Run **Actions → Create Entra service principal and GitHub federation** in
    the target repository. First run with `enable_apply` off and review the
@@ -76,6 +71,10 @@ After the repository exists:
    least-privilege Azure roles required for future management-group
    deployments. The generated `production` federation is intended for those
    later deployment workflows.
+
+The client secret is only for the bootstrap identity. The Entra application
+created by this workflow gets a separate `production` federated credential;
+that credential does not require storing a client secret for the new app.
 
 The identity workflow uses local Terraform state and is intended as a
 one-time POC operation. It does not require `BOOTSTRAP_SUBSCRIPTION_ID`,
