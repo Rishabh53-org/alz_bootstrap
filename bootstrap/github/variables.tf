@@ -33,3 +33,21 @@ variable "repositories" {
     error_message = "Repository visibility must be private, public, or internal."
   }
 }
+
+variable "workflow_template_repository" {
+  description = "Repository that hosts the shared GitHub Actions reusable workflows."
+  type        = string
+}
+
+variable "workflow_template_files" {
+  description = "Reusable GitHub Actions workflow files to publish to the shared template repository."
+  type = map(object({
+    source             = string
+    template_variables = optional(map(string), {})
+  }))
+
+  validation {
+    condition     = length(var.workflow_template_files) > 0
+    error_message = "Configure at least one reusable workflow file."
+  }
+}

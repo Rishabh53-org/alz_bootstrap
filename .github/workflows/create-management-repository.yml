@@ -1,4 +1,4 @@
-name: Create repositories and copy pipeline YAML
+name: Create repositories and copy GitHub Actions workflows
 
 on:
   workflow_dispatch:
@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   create:
-    name: Create repositories and copy configured YAML files
+    name: Create repositories and copy configured workflows
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -45,6 +45,38 @@ jobs:
 
           config="repositories.tfvars.json"
           jq -e '.repositories | type == "object" and length > 0' "$config" >/dev/null
+
+          template_repository="$(jq -r '.workflow_template_repository' "$config")"
+          if [ -z "$template_repository" ] || [ "$template_repository" = "null" ]; then
+            echo "::error::Set workflow_template_repository in $config."
+            exit 1
+          fi
+          status="$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $GITHUB_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_OWNER/$template_repository")"
+          if [ "$status" != "200" ]; then
+            echo "::error::Shared workflow repository '$template_repository' must already exist and be accessible (HTTP $status)."
+            exit 1
+          fi
+
+          mapfile -t template_paths < <(jq -r '.workflow_template_files | keys[]' "$config")
+          if [ "${#template_paths[@]}" -eq 0 ]; then
+            echo "::error::Configure reusable workflows in $config."
+            exit 1
+          fi
+          for destination in "${template_paths[@]}"; do
+            if [[ "$destination" = /* || "$destination" = ".." || "$destination" = ../* || "$destination" = */../* || "$destination" = */.. ]]; then
+              echo "::error::Template destination paths must be relative and cannot contain '..': $destination"
+              exit 1
+            fi
+            source="$(jq -r --arg destination "$destination" \
+              '.workflow_template_files[$destination].source' "$config")"
+            if [[ "$source" = /* || "$source" = ".." || "$source" = ../* || "$source" = */../* || "$source" = */.. || ! -f "$GITHUB_WORKSPACE/$source" ]]; then
+              echo "::error::Configured reusable workflow source must be a repository-relative file path that exists: $source"
+              exit 1
+            fi
+          done
 
           mapfile -t repositories < <(jq -r '.repositories | keys[]' "$config")
           for repository in "${repositories[@]}"; do
@@ -111,6 +143,21 @@ jobs:
               -H "Accept: application/vnd.github+json" \
               "$GITHUB_API_URL/$1"
           }
+
+          template_repository="$(jq -r '.workflow_template_repository' repositories.tfvars.json)"
+          mapfile -t template_paths < <(jq -r '.workflow_template_files | keys[]' repositories.tfvars.json)
+          for destination in "${template_paths[@]}"; do
+            encoded_path="$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1], safe="/"))' "$destination")"
+            status="$(api_status "repos/$GITHUB_OWNER/$template_repository/contents/$encoded_path?ref=main")"
+            if [ "$status" = "200" ]; then
+              file_key="$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$destination")"
+              terraform import -input=false -var-file=repositories.tfvars.json \
+                "github_repository_file.shared_workflows[$file_key]" "$template_repository:$destination:main"
+            elif [ "$status" != "404" ]; then
+              echo "::error::Reusable workflow lookup for '$template_repository/$destination' failed with HTTP status $status."
+              exit 1
+            fi
+          done
 
           mapfile -t repositories < <(jq -r '.repositories | keys[]' repositories.tfvars.json)
           for repository in "${repositories[@]}"; do
