@@ -51,7 +51,7 @@ jobs:
             echo "::error::Set workflow_template_repository in $config."
             exit 1
           fi
-          status="$(curl -sS -o /dev/null -w '%{http_code}' \
+          status="$(curl -sSL -o /dev/null -w '%{http_code}' \
             -H "Authorization: Bearer $GITHUB_TOKEN" \
             -H "Accept: application/vnd.github+json" \
             "$GITHUB_API_URL/repos/$GITHUB_OWNER/$template_repository")"
@@ -110,7 +110,7 @@ jobs:
               fi
             done
 
-            status="$(curl -sS -o "$RUNNER_TEMP/repository.json" -w '%{http_code}' \
+            status="$(curl -sSL -o "$RUNNER_TEMP/repository.json" -w '%{http_code}' \
               -H "Authorization: Bearer $GITHUB_TOKEN" \
               -H "Accept: application/vnd.github+json" \
               "$GITHUB_API_URL/repos/$GITHUB_OWNER/$repository")"
@@ -138,7 +138,7 @@ jobs:
           set -euo pipefail
 
           api_status() {
-            curl -sS -o /dev/null -w '%{http_code}' \
+            curl -sSL -o /dev/null -w '%{http_code}' \
               -H "Authorization: Bearer $GITHUB_TOKEN" \
               -H "Accept: application/vnd.github+json" \
               "$GITHUB_API_URL/$1"
