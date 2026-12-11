@@ -1,47 +1,34 @@
 locals {
-  bootstrap_files = {
-    ".github/workflows/ci.yml"                    = file("${path.module}/../../.github/workflow-templates/ci-template.yaml")
-    ".github/workflows/cd.yml"                    = file("${path.module}/../../.github/workflow-templates/cd-template.yaml")
-    "terraform/identity/main.tf"                  = file("${path.module}/../azure-identity/main.tf")
-    "terraform/identity/outputs.tf"               = file("${path.module}/../azure-identity/outputs.tf")
-    "terraform/identity/terraform.tfvars.example" = file("${path.module}/../azure-identity/terraform.tfvars.example")
-    "terraform/identity/variables.tf"             = file("${path.module}/../azure-identity/variables.tf")
-    "terraform/identity/versions.tf"              = file("${path.module}/../azure-identity/versions.tf")
-    "terraform/identity/README.md"                = file("${path.module}/../azure-identity/README.md")
-  }
+  pipeline_files = merge([
+    for repository_name, repository in var.repositories : {
+      for destination_path, file_definition in repository.files :
+      "${repository_name}::${destination_path}" => {
+        repository = repository_name
+        path       = destination_path
+        content    = templatefile("${path.module}/../../${file_definition.source}", file_definition.template_variables)
+      }
+    }
+  ]...)
 }
 
 resource "github_repository" "target" {
-  name                   = var.repository_name
-  description            = "Azure Landing Zones management Terraform and GitHub Actions."
-  visibility             = var.repository_visibility
+  for_each = var.repositories
+
+  name                   = each.key
+  description            = each.key
+  visibility             = each.value.visibility
   auto_init              = true
   has_issues             = true
   delete_branch_on_merge = true
 }
 
-resource "github_branch_default" "target" {
-  repository = github_repository.target.name
-  branch     = "main"
-}
+resource "github_repository_file" "pipeline_files" {
+  for_each = local.pipeline_files
 
-resource "github_repository_environment" "target" {
-  for_each = toset(["identity-bootstrap", "production"])
-
-  repository        = github_repository.target.name
-  environment       = each.value
-  can_admins_bypass = false
-}
-
-resource "github_repository_file" "bootstrap_files" {
-  for_each = local.bootstrap_files
-
-  depends_on = [github_branch_default.target]
-
-  repository          = github_repository.target.name
+  repository          = github_repository.target[each.value.repository].name
   branch              = "main"
-  file                = each.key
-  content             = each.value
-  commit_message      = "Add ALZ identity bootstrap files"
+  file                = each.value.path
+  content             = each.value.content
+  commit_message      = "Add ${each.value.path} [skip ci]"
   overwrite_on_create = true
 }

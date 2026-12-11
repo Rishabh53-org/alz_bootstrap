@@ -1,21 +1,8 @@
-name: Create management repository with Terraform
+name: Create repositories and copy pipeline YAML
 
 on:
   workflow_dispatch:
     inputs:
-      repository_name:
-        description: Repository to create or update
-        required: true
-        default: alz-mg-policy
-        type: string
-      repository_visibility:
-        description: Visibility for a new repository
-        required: true
-        default: public
-        type: choice
-        options:
-          - private
-          - public
       confirm_apply:
         description: Apply the reviewed Terraform plan
         required: true
@@ -26,12 +13,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: create-management-repository-${{ inputs.repository_name }}
+  group: create-repositories-from-tfvars
   cancel-in-progress: false
 
 jobs:
   create:
-    name: Create repository and upload bootstrap files
+    name: Create repositories and copy configured YAML files
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -39,46 +26,73 @@ jobs:
     env:
       GITHUB_TOKEN: ${{ secrets.ORG_BOOTSTRAP_PAT }}
       GITHUB_API_URL: ${{ github.api_url }}
+      GITHUB_OWNER: ${{ github.repository_owner }}
       TF_VAR_github_owner: ${{ github.repository_owner }}
-      TF_VAR_repository_name: ${{ inputs.repository_name }}
-      TF_VAR_repository_visibility: ${{ inputs.repository_visibility }}
       TF_IN_AUTOMATION: "true"
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Validate inputs and existing repository branch
-        id: preflight
+      - name: Validate repository and file configuration
         shell: bash
-        env:
-          REPOSITORY_NAME: ${{ inputs.repository_name }}
-          GITHUB_OWNER: ${{ github.repository_owner }}
         run: |
-          if [[ ! "$REPOSITORY_NAME" =~ ^[A-Za-z0-9._-]{1,100}$ ]]; then
-            echo "::error::Repository name must be 1-100 characters and contain only letters, numbers, '.', '_' or '-'."
-            exit 1
-          fi
+          set -euo pipefail
+
           if [ -z "$GITHUB_TOKEN" ]; then
             echo "::error::Add the PAT value as the ORG_BOOTSTRAP_PAT Actions secret."
             exit 1
           fi
-          status="$(curl -sS -o "$RUNNER_TEMP/repository.json" -w '%{http_code}' \
-            -H "Authorization: Bearer $GITHUB_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            "$GITHUB_API_URL/repos/$GITHUB_OWNER/$REPOSITORY_NAME")"
-          if [ "$status" = "200" ]; then
-            default_branch="$(jq -r .default_branch "$RUNNER_TEMP/repository.json")"
-            if [ "$default_branch" != "main" ]; then
-              echo "::error::The existing repository must use the main default branch; found '$default_branch'."
+
+          config="repositories.tfvars.json"
+          jq -e '.repositories | type == "object" and length > 0' "$config" >/dev/null
+
+          mapfile -t repositories < <(jq -r '.repositories | keys[]' "$config")
+          for repository in "${repositories[@]}"; do
+            if [[ ! "$repository" =~ ^[A-Za-z0-9._-]{1,100}$ ]]; then
+              echo "::error::Invalid GitHub repository name in $config: $repository"
               exit 1
             fi
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-          elif [ "$status" = "404" ]; then
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "::error::GitHub repository lookup failed with HTTP status $status."
-            exit 1
-          fi
+            current_repository="${GITHUB_REPOSITORY#*/}"
+            if [ "${repository,,}" = "${current_repository,,}" ]; then
+              echo "::error::A target repository cannot be the repository running this workflow: $repository"
+              exit 1
+            fi
+
+            mapfile -t destinations < <(jq -r --arg repository "$repository" \
+              '.repositories[$repository].files | keys[]' "$config")
+            if [ "${#destinations[@]}" -eq 0 ]; then
+              echo "::error::No files configured for repository $repository."
+              exit 1
+            fi
+
+            for destination in "${destinations[@]}"; do
+              if [[ "$destination" = /* || "$destination" = ".." || "$destination" = ../* || "$destination" = */../* || "$destination" = */.. ]]; then
+                echo "::error::Destination paths must be relative and cannot contain '..': $destination"
+                exit 1
+              fi
+              source="$(jq -r --arg repository "$repository" --arg destination "$destination" \
+                '.repositories[$repository].files[$destination].source' "$config")"
+              if [[ "$source" = /* || "$source" = ".." || "$source" = ../* || "$source" = */../* || "$source" = */.. || ! -f "$GITHUB_WORKSPACE/$source" ]]; then
+                echo "::error::Configured source must be a repository-relative file path that exists: $source"
+                exit 1
+              fi
+            done
+
+            status="$(curl -sS -o "$RUNNER_TEMP/repository.json" -w '%{http_code}' \
+              -H "Authorization: Bearer $GITHUB_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "$GITHUB_API_URL/repos/$GITHUB_OWNER/$repository")"
+            if [ "$status" = "200" ]; then
+              default_branch="$(jq -r .default_branch "$RUNNER_TEMP/repository.json")"
+              if [ "$default_branch" != "main" ]; then
+                echo "::error::Existing repository '$repository' must use the main default branch; found '$default_branch'."
+                exit 1
+              fi
+            elif [ "$status" != "404" ]; then
+              echo "::error::Repository lookup for '$repository' failed with HTTP status $status."
+              exit 1
+            fi
+          done
 
       - name: Set up Terraform
         uses: hashicorp/setup-terraform@v3
@@ -86,19 +100,10 @@ jobs:
       - name: Initialize Terraform without a backend
         run: terraform init -backend=false -input=false
 
-      - name: Adopt existing repository resources
+      - name: Adopt existing repositories and files
         shell: bash
-        env:
-          REPOSITORY_NAME: ${{ inputs.repository_name }}
-          GITHUB_OWNER: ${{ github.repository_owner }}
-          REPOSITORY_EXISTS: ${{ steps.preflight.outputs.exists }}
         run: |
-          if [ "$REPOSITORY_EXISTS" != "true" ]; then
-            echo "Repository does not exist yet; Terraform will create it."
-            exit 0
-          fi
-
-          terraform import -input=false github_repository.target "$REPOSITORY_NAME"
+          set -euo pipefail
 
           api_status() {
             curl -sS -o /dev/null -w '%{http_code}' \
@@ -107,43 +112,42 @@ jobs:
               "$GITHUB_API_URL/$1"
           }
 
-          files=(
-            ".github/workflows/ci.yml"
-            ".github/workflows/cd.yml"
-            "terraform/identity/main.tf"
-            "terraform/identity/outputs.tf"
-            "terraform/identity/terraform.tfvars.example"
-            "terraform/identity/variables.tf"
-            "terraform/identity/versions.tf"
-            "terraform/identity/README.md"
-          )
-          for path in "${files[@]}"; do
-            status="$(api_status "repos/$GITHUB_OWNER/$REPOSITORY_NAME/contents/$path?ref=main")"
-            if [ "$status" = "200" ]; then
-              address="github_repository_file.bootstrap_files[\"$path\"]"
-              terraform import -input=false "$address" "$REPOSITORY_NAME:$path:main"
-            elif [ "$status" != "404" ]; then
-              echo "::error::GitHub file lookup for '$path' failed with HTTP status $status."
+          mapfile -t repositories < <(jq -r '.repositories | keys[]' repositories.tfvars.json)
+          for repository in "${repositories[@]}"; do
+            status="$(api_status "repos/$GITHUB_OWNER/$repository")"
+            if [ "$status" = "404" ]; then
+              echo "Repository '$repository' does not exist yet; Terraform will create it."
+              continue
+            elif [ "$status" != "200" ]; then
+              echo "::error::Repository lookup for '$repository' failed with HTTP status $status."
               exit 1
             fi
-          done
 
-          for environment in identity-bootstrap production; do
-            status="$(api_status "repos/$GITHUB_OWNER/$REPOSITORY_NAME/environments/$environment")"
-            if [ "$status" = "200" ]; then
-              address="github_repository_environment.target[\"$environment\"]"
-              terraform import -input=false "$address" "$REPOSITORY_NAME:$environment"
-            elif [ "$status" != "404" ]; then
-              echo "::error::GitHub environment lookup for '$environment' failed with HTTP status $status."
-              exit 1
-            fi
+            repository_key="$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$repository")"
+            terraform import -input=false -var-file=repositories.tfvars.json \
+              "github_repository.target[$repository_key]" "$repository"
+
+            mapfile -t destinations < <(jq -r --arg repository "$repository" \
+              '.repositories[$repository].files | keys[]' repositories.tfvars.json)
+            for destination in "${destinations[@]}"; do
+              encoded_path="$(python3 -c 'import sys,urllib.parse; print(urllib.parse.quote(sys.argv[1], safe="/"))' "$destination")"
+              status="$(api_status "repos/$GITHUB_OWNER/$repository/contents/$encoded_path?ref=main")"
+              if [ "$status" = "200" ]; then
+                file_key="$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1] + "::" + sys.argv[2]))' "$repository" "$destination")"
+                terraform import -input=false -var-file=repositories.tfvars.json \
+                  "github_repository_file.pipeline_files[$file_key]" "$repository:$destination:main"
+              elif [ "$status" != "404" ]; then
+                echo "::error::File lookup for '$repository/$destination' failed with HTTP status $status."
+                exit 1
+              fi
+            done
           done
 
       - name: Validate Terraform
         run: terraform validate
 
       - name: Create Terraform plan
-        run: terraform plan -input=false -out=tfplan
+        run: terraform plan -input=false -var-file=repositories.tfvars.json -out=tfplan
 
       - name: Show Terraform plan
         run: terraform show -no-color tfplan
